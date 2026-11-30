@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Train Above the Clouds — a tunable WebGL postcard</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#1a1426; font-family:"Avenir Next","Segoe UI",Helvetica,Arial,sans-serif; }
+  #gl { position:fixed; inset:0; width:100%; height:100%; display:block; }
+
+  .overlay { position:fixed; top:22px; left:26px; color:#fff; pointer-events:none; text-shadow:0 1px 14px rgba(20,8,30,.55); }
+  .overlay .kicker { font-size:11px; letter-spacing:.34em; opacity:.85; font-weight:600; }
+  .overlay h1 { font-size:30px; letter-spacing:.14em; font-weight:700; margin-top:6px; }
+  .overlay .sub { font-size:13px; letter-spacing:.08em; opacity:.9; margin-top:5px; }
+  .overlay .train-name { display:inline-block; margin-top:10px; font-size:12px; letter-spacing:.12em;
+    background:rgba(16,10,26,.45); border:1px solid rgba(255,255,255,.28); border-radius:999px; padding:5px 12px; }
+
+  #panel { position:fixed; top:22px; right:22px; width:232px; color:#f3ede6;
+    background:rgba(14,10,24,.62); border:1px solid rgba(255,255,255,.16); border-radius:14px;
+    padding:16px 16px 12px; backdrop-filter:blur(6px); }
+  #panel h2 { font-size:11px; letter-spacing:.28em; font-weight:700; opacity:.9; margin-bottom:4px; }
+  #panel .hint { font-size:11px; line-height:1.45; opacity:.65; margin-bottom:10px; }
+  .row { margin:11px 0; }
+  .row label { display:flex; justify-content:space-between; font-size:12px; letter-spacing:.06em; margin-bottom:5px; }
+  .row label b { font-weight:600; color:#ffcf9a; font-variant-numeric:tabular-nums; }
+  .row input[type=range] { width:100%; accent-color:#f59a4e; height:20px; cursor:pointer; background:transparent; }
+  #playBtn { width:100%; margin-top:8px; padding:8px 0; border-radius:9px; border:1px solid rgba(255,255,255,.25);
+    background:rgba(245,154,78,.18); color:#ffd9ae; font-size:12px; letter-spacing:.18em; cursor:pointer; }
+  #playBtn:hover { background:rgba(245,154,78,.32); }
+
+  .footer { position:fixed; left:26px; bottom:18px; color:rgba(255,255,255,.75); font-size:11px; letter-spacing:.05em;
+    text-shadow:0 1px 10px rgba(20,8,30,.6); pointer-events:none; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div class="overlay">
+  <div class="kicker">PROCEDURAL LANDSCAPES / 09</div>
+  <h1>TRAIN ABOVE THE CLOUDS</h1>
+  <div class="sub">a tunable WebGL postcard</div>
+  <div class="train-name">SIERRA STARLIGHT &nbsp;·&nbsp; DONNER PASS TRESTLE</div>
+</div>
+
+<div id="panel">
+  <h2>CONTROL DECK</h2>
+  <div class="hint">Every slider rewrites the scene live. Tune it, break it, make it yours.</div>
+  <div class="row"><label>Cloud Density <b id="v-cloudDensity">0.65</b></label>
+    <input type="range" id="s-cloudDensity" min="0" max="100" value="65"></div>
+  <div class="row"><label>Cloud Speed <b id="v-cloudSpeed">1.00</b></label>
+    <input type="range" id="s-cloudSpeed" min="0" max="200" value="100"></div>
+  <div class="row"><label>Train Speed <b id="v-trainSpeed">1.00</b></label>
+    <input type="range" id="s-trainSpeed" min="0" max="250" value="100"></div>
+  <div class="row"><label>Sun Height <b id="v-sunHeight">0.38</b></label>
+    <input type="range" id="s-sunHeight" min="0" max="100" value="38"></div>
+  <div class="row"><label>Fog <b id="v-fog">0.45</b></label>
+    <input type="range" id="s-fog" min="0" max="100" value="45"></div>
+  <button id="playBtn">❚❚&nbsp; PAUSE</button>
+</div>
+
+<div class="footer">Demo scene — 100% original shader code, running live in your browser. No video, no images. Fork this page and re-tune it.</div>
+
+<script>
+"use strict";
+/* ================================================================
+   CONFIG — every tunable parameter of the scene lives here.
+   The render logic below reads ONLY from this block.
+   ================================================================ */
+const CONFIG = {
+  colors: {
+    skyTop:      [0.11, 0.18, 0.32],
+    skyMid:      [0.42, 0.33, 0.47],
+    horizon:     [0.99, 0.55, 0.29],
+    sun:         [1.00, 0.70, 0.40],
+    cloudLit:    [0.99, 0.65, 0.37],
+    cloudTop:    [1.00, 0.84, 0.63],
+    cloudShadow: [0.29, 0.23, 0.40],
+    haze:        [0.87, 0.52, 0.38],
+    silhouette:  [0.045, 0.045, 0.085],
+    windowLit:   [1.00, 0.78, 0.44]
+  },
+  cloudDensity: 0.65,   // slider: 0..1
+  cloudSpeed:   1.00,   // slider: 0..2
+  trainSpeed:   1.00,   // slider: 0..2.5
+  sunHeight:    0.38,   // slider: 0..1
+  fog:          0.45,   // slider: 0..1
+  horizonY:     0.18,   // where sky meets the far cloud plain (scene units)
+  deckY:        0.10,   // trestle deck height (scene units)
+  trainBaseSpeed: 0.16, // scene units / second at trainSpeed = 1
+  cloudBaseFlow:  0.014 // cloud drift at cloudSpeed = 1
+};
+
+/* ---------------- WebGL setup ---------------- */
+const canvas = document.getElementById("gl");
+const gl = canvas.getContext("webgl", { antialias:true, preserveDrawingBuffer:true });
+if (!gl) document.body.innerHTML = "<p style='color:#fff;padding:2em'>WebGL is not available in this browser.</p>";
+
+const VERT = `
+attribute vec2 aPos;
+void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }
+`;
+
+const FRAG = `
+precision highp float;
+uniform vec2  uRes;
+uniform float uTime;
+uniform float uTrainPhase;   // integrated distance travelled by the train
+uniform float uCloudPhase;   // integrated cloud drift
+uniform float uDensity;
+uniform float uSunH;
+uniform float uFog;
+uniform vec3  uColSkyTop, uColSkyMid, uColHorizon, uColSun;
+uniform vec3  uColCloudLit, uColCloudTop, uColCloudShadow, uColHaze, uColSil, uColWindow;
+uniform float uHorizonY, uDeckY;
+
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+float noise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+             mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float fbm(vec2 p){
+  float v = 0.0, a = 0.5;
+  mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+  for (int i = 0; i < 5; i++){ v += a * noise(p); p = rot * p * 2.02; a *= 0.5; }
+  return v;
+}
+float boxMask(vec2 p, vec2 c, vec2 b, float soft){
+  vec2 d = abs(p - c) - b;
+  float m = max(d.x, d.y);
+  return smoothstep(soft, -soft, m);
+}
+float segMask(vec2 p, vec2 a, vec2 b, float w){
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  return smoothstep(w, w * 0.35, length(pa - ba * h));
+}
+
+void main(){
+  vec2 p = (2.0 * gl_FragCoord.xy - uRes) / uRes.y;   // y in [-1,1]
+  float aspect = uRes.x / uRes.y;
+
+  vec2 sunPos = vec2(0.48, mix(-0.04, 0.82, uSunH));
+  float sunDist = length(p - sunPos);
+
+  /* ---- sky ---- */
+  float skyT = smoothstep(-0.25, 1.05, p.y);
+  vec3 col = mix(uColHorizon, uColSkyMid, smoothstep(uHorizonY - 0.06, uHorizonY + 0.42, p.y));
+  col = mix(col, uColSkyTop, smoothstep(0.35, 1.15, p.y));
+  col += uColSun * (0.55 * pow(max(0.0, 1.0 - sunDist), 3.0));            // wide glow
+  col += uColSun * (1.05 * smoothstep(0.082, 0.068, sunDist));            // disc
+  col += uColSun * (0.35 * smoothstep(0.30, 0.10, sunDist));              // halo
+  col = mix(col, uColHorizon, (1.0 - skyT) * 0.35);
+
+  /* ---- cloud sea (heightfield of fbm, 3 scales) ---- */
+  float depth = clamp((uHorizonY - p.y) / (uHorizonY + 1.0), 0.0, 1.0);   // 0 far, 1 near
+  float wob = (fbm(vec2(p.x * 0.7 + uCloudPhase * 0.35, 3.7)) - 0.5) * 0.13;
+  if (p.y < uHorizonY + wob) {
+    vec2 cuv = vec2(p.x * mix(0.38, 1.45, depth) + uCloudPhase * (0.35 + depth),
+                    pow(depth, 1.25) * 2.1 - uCloudPhase * 0.12);
+    float h  = 0.62 * fbm(cuv * 1.05)
+             + 0.38 * fbm(cuv * 2.60 + 7.3);
+    float hL = 0.62 * fbm((cuv + vec2(0.12, 0.05)) * 1.05)
+             + 0.38 * fbm((cuv + vec2(0.12, 0.05)) * 2.60 + 7.3);
+    h += (uDensity - 0.5) * 0.22;                                          // density fattens the sea
+    float light = clamp((h - hL) * 4.0 + 0.55, 0.0, 1.0);                 // fake sun-side shading
+    vec3 cloudCol = mix(uColCloudShadow, uColCloudLit, smoothstep(0.28, 0.78, h * 0.62 + light * 0.48));
+    cloudCol = mix(cloudCol, uColCloudTop, smoothstep(0.62, 0.92, h) * 0.65);   // pale billow tops
+    float sunSide = pow(max(0.0, 1.0 - abs(p.x - sunPos.x) * 0.85), 3.0);
+    cloudCol += uColSun * sunSide * h * 0.22;                              // warm tops near the sun
+    cloudCol = mix(cloudCol, uColHaze, (1.0 - depth) * (0.35 + uFog * 0.55));  // far rows melt into haze
+    float thresh = mix(0.80, 0.16, uDensity);
+    float cover = smoothstep(thresh, thresh + 0.30, h + depth * 0.34);
+    float edge = smoothstep(uHorizonY + wob + 0.030, uHorizonY + wob - 0.030, p.y);
+    col = mix(col, cloudCol, cover * edge);
+  }
+
+  /* ---- trestle bridge (silhouette) ---- */
+  float sil = 0.0;
+  sil = max(sil, boxMask(p, vec2(0.0, uDeckY), vec2(aspect, 0.009), 0.002));            // deck
+  sil = max(sil, boxMask(p, vec2(0.0, uDeckY - 0.048), vec2(aspect, 0.005), 0.002));     // under-chord
+  for (int i = 0; i < 7; i++) {
+    float bx = -1.5 + float(i) * 0.5;
+    sil = max(sil, boxMask(p, vec2(bx - 0.045, -0.215), vec2(0.010, 0.315), 0.002));     // legs
+    sil = max(sil, boxMask(p, vec2(bx + 0.045, -0.215), vec2(0.010, 0.315), 0.002));
+    sil = max(sil, boxMask(p, vec2(bx, -0.125), vec2(0.068, 0.006), 0.002));            // cross chords
+    sil = max(sil, boxMask(p, vec2(bx, -0.345), vec2(0.068, 0.006), 0.002));
+    sil = max(sil, segMask(p, vec2(bx - 0.058, -0.335), vec2(bx + 0.058, -0.135), 0.005)); // X braces
+    sil = max(sil, segMask(p, vec2(bx - 0.058, -0.135), vec2(bx + 0.058, -0.335), 0.005));
+  }
+  vec3 silCol = mix(uColSil, uColHaze, uFog * 0.22);
+  col = mix(col, silCol, sil);
+
+  /* ---- the Sierra Starlight (silhouette + lit windows) ---- */
+  float baseY = uDeckY + 0.009;
+  float carW = 0.33, gap = 0.032, pitch = carW + gap, carH = 0.078;
+  float span = 5.6;
+  float headX = -2.7 + mod(uTrainPhase, span);            // front of the locomotive
+  float s = headX - p.x;                                  // distance behind the front
+  if (s > 0.0 && s < pitch * 5.0) {
+    float carIdx = floor(s / pitch);
+    float within = s - carIdx * pitch;                    // 0 at car front
+    float isLoco = 1.0 - step(0.5, carIdx);
+    float hgt = carH * mix(1.0, 1.14, isLoco);
+    if (within < carW) {
+      float body = boxMask(p, vec2(headX - carIdx * pitch - carW * 0.5, baseY + hgt * 0.5),
+                           vec2(carW * 0.5, hgt * 0.5), 0.003);
+      float skirt = boxMask(p, vec2(headX - carIdx * pitch - carW * 0.5, baseY + 0.008),
+                            vec2(carW * 0.46, 0.009), 0.002);
+      col = mix(col, silCol, max(body, skirt));
+      // windows: a warm row, some dark by hash
+      float winRow = boxMask(p, vec2(headX - carIdx * pitch - carW * 0.5, baseY + hgt * 0.58),
+                             vec2(carW * 0.44, hgt * 0.16), 0.002);
+      if (winRow > 0.01 && within > 0.02 && within < carW - 0.015) {
+        float winIdx = floor(within / 0.052);
+        float cell = fract(within / 0.052);
+        float winCell = step(0.22, cell) * step(cell, 0.78);
+        float lit = step(0.30, hash(vec2(carIdx * 17.31, winIdx * 3.77)));
+        vec3 winCol = mix(uColWindow * 0.16 + vec3(0.05, 0.06, 0.10), uColWindow, lit);
+        col = mix(col, winCol, winRow * winCell * body);
+      }
+      // locomotive windshield + headlight
+      if (isLoco > 0.5) {
+        float shield = boxMask(p, vec2(headX - 0.045, baseY + hgt * 0.66), vec2(0.030, hgt * 0.17), 0.002);
+        col = mix(col, uColWindow * 0.85, shield);
+        float d = length(p - vec2(headX + 0.004, baseY + hgt * 0.34));
+        col += uColSun * 0.9 * exp(-d * 34.0);
+        col += uColSun * 0.18 * exp(-length(p - vec2(headX + 0.10, baseY + hgt * 0.30)) * 7.0);
+      }
+    }
+  }
+
+  /* ---- foreground wisps (faster, in front — parallax) ---- */
+  float wispBand = smoothstep(-0.18, -0.48, p.y) * smoothstep(-1.05, -0.72, p.y);
+  if (wispBand > 0.003) {
+    float w = fbm(vec2(p.x * 1.25 + uCloudPhase * 1.7, p.y * 3.4 - uCloudPhase * 0.2));
+    float wa = smoothstep(0.52, 0.86, w) * wispBand * 0.55;
+    vec3 wispCol = mix(uColCloudShadow, uColCloudLit, 0.35 + 0.4 * w);
+    col = mix(col, wispCol, wa);
+  }
+
+  /* ---- fog wash + vignette ---- */
+  float fogBand = exp(-abs(p.y - uHorizonY) * 3.2);
+  col = mix(col, uColHaze, uFog * fogBand * 0.38);
+  float vig = 1.0 - 0.16 * dot(p * vec2(0.55, 0.75), p * vec2(0.55, 0.75));
+  col *= vig;
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+function compile(type, src) {
+  const sh = gl.createShader(type);
+  gl.shaderSource(sh, src); gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+  return sh;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
+gl.linkProgram(prog); gl.useProgram(prog);
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(prog, "aPos");
+gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+const U = {};
+["uRes","uTime","uTrainPhase","uCloudPhase","uDensity","uSunH","uFog",
+ "uColSkyTop","uColSkyMid","uColHorizon","uColSun","uColCloudLit","uColCloudTop","uColCloudShadow",
+ "uColHaze","uColSil","uColWindow","uHorizonY","uDeckY"].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+
+function syncUniforms() {
+  const c = CONFIG.colors;
+  gl.uniform3fv(U.uColSkyTop, c.skyTop);   gl.uniform3fv(U.uColSkyMid, c.skyMid);
+  gl.uniform3fv(U.uColHorizon, c.horizon); gl.uniform3fv(U.uColSun, c.sun);
+  gl.uniform3fv(U.uColCloudLit, c.cloudLit); gl.uniform3fv(U.uColCloudTop, c.cloudTop);
+  gl.uniform3fv(U.uColCloudShadow, c.cloudShadow);
+  gl.uniform3fv(U.uColHaze, c.haze);       gl.uniform3fv(U.uColSil, c.silhouette);
+  gl.uniform3fv(U.uColWindow, c.windowLit);
+  gl.uniform1f(U.uDensity, CONFIG.cloudDensity);
+  gl.uniform1f(U.uSunH, CONFIG.sunHeight);
+  gl.uniform1f(U.uFog, CONFIG.fog);
+  gl.uniform1f(U.uHorizonY, CONFIG.horizonY);
+  gl.uniform1f(U.uDeckY, CONFIG.deckY);
+}
+
+/* ---------------- state + render ---------------- */
+const state = { time: 0, trainPhase: 1.15, cloudPhase: 0, playing: true };
+function resize() {
+  canvas.width = window.innerWidth; canvas.height = window.innerHeight;
+  gl.viewport(0, 0, canvas.width, canvas.height);
+}
+window.addEventListener("resize", () => { resize(); render(); });
+
+function render() {
+  gl.uniform2f(U.uRes, canvas.width, canvas.height);
+  gl.uniform1f(U.uTime, state.time);
+  gl.uniform1f(U.uTrainPhase, state.trainPhase);
+  gl.uniform1f(U.uCloudPhase, state.cloudPhase);
+  syncUniforms();
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (state.playing) {
+    state.time += dt;
+    state.trainPhase += dt * CONFIG.trainBaseSpeed * CONFIG.trainSpeed;
+    state.cloudPhase += dt * CONFIG.cloudBaseFlow * CONFIG.cloudSpeed;
+  }
+  render();
+  if (!DETERMINISTIC) requestAnimationFrame(loop);
+}
+
+/* ---------------- controls ---------------- */
+const sliderMap = { cloudDensity: 1, cloudSpeed: 100, trainSpeed: 100, sunHeight: 1, fog: 1 };
+function bindSlider(key) {
+  const el = document.getElementById("s-" + key);
+  const badge = document.getElementById("v-" + key);
+  el.addEventListener("input", () => {
+    CONFIG[key] = parseFloat(el.value) / sliderMap[key];
+    badge.textContent = CONFIG[key].toFixed(2);
+    if (DETERMINISTIC) render();
+  });
+}
+Object.keys(sliderMap).forEach(bindSlider);
+const playBtn = document.getElementById("playBtn");
+function setPlaying(on) {
+  state.playing = on;
+  playBtn.innerHTML = on ? "❚❚&nbsp; PAUSE" : "▶&nbsp; PLAY";
+}
+playBtn.addEventListener("click", () => setPlaying(!state.playing));
+
+/* ---------------- deterministic capture hooks ----------------
+   Used by the headless capture script: set the full state for one
+   frame (phases are integrated by the caller, so a speed change
+   never teleports the train), then render exactly that frame.   */
+const DETERMINISTIC = new URLSearchParams(location.search).has("deterministic");
+window.__ctFrame = function (t, trainPhase, cloudPhase, params) {
+  if (params) for (const k in params) {
+    CONFIG[k] = params[k];
+    const el = document.getElementById("s-" + k);
+    const badge = document.getElementById("v-" + k);
+    if (el) el.value = Math.round(params[k] * sliderMap[k]);
+    if (badge) badge.textContent = params[k].toFixed(2);
+  }
+  state.time = t; state.trainPhase = trainPhase; state.cloudPhase = cloudPhase;
+  render();
+};
+window.__ctReady = true;
+
+resize();
+if (DETERMINISTIC) { render(); } else { requestAnimationFrame(loop); }
+</script>
+</body>
+</html>
